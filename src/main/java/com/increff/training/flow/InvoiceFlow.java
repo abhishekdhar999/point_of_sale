@@ -1,0 +1,79 @@
+
+package com.increff.training.flow;
+
+import com.increff.training.client.InvoiceClient;
+import com.increff.training.model.data.InvoiceData;
+import com.increff.training.model.data.InvoiceItemData;
+import com.increff.training.api.OrderApi;
+import com.increff.training.api.OrderItemApi;
+import com.increff.training.api.ProductApi;
+import com.increff.training.pojo.OrderItemPojo;
+import com.increff.training.pojo.OrderPojo;
+import com.increff.training.pojo.ProductPojo;
+import com.increff.training.utils.ApiException;
+import org.apache.fop.apps.FopFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.io.File;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+@Component
+@Transactional(rollbackFor = ApiException.class)
+public class InvoiceFlow {
+    @Autowired
+    private OrderApi orderApi;
+    @Autowired
+    private OrderItemApi orderItemApi;
+    @Autowired
+    private ProductApi productApi;
+    @Autowired
+    private InvoiceClient invoiceClient;
+
+    private final FopFactory fopFactory = FopFactory.newInstance(new File(".").toURI());
+
+    public String generateInvoice(Integer orderId) throws ApiException {
+        OrderPojo orderPojo = orderApi.getById(orderId);
+        if (Objects.isNull(orderPojo)) {
+            throw new ApiException("Order doesn't exist.");
+        }
+        if(orderPojo.getStatus().equals("invoiced")){
+            throw new ApiException("Invoice is already generated");
+        }
+
+        //changing order status
+        orderApi.makeOrderInvoiced(orderId);
+
+        Double total = 0.0;
+        List<OrderItemPojo> orderItemPojoList = orderItemApi.getByOrderId(orderId);
+        List<InvoiceItemData> invoiceItemDataList = new ArrayList<>();
+        for (OrderItemPojo orderItemPojo : orderItemPojoList) {
+            Double subTotal = (orderItemPojo.getSellingPrice() * orderItemPojo.getQuantity());
+
+            InvoiceItemData invoiceItemData = new InvoiceItemData();
+            invoiceItemData.setTotal(subTotal);
+            invoiceItemData.setPrice(orderItemPojo.getSellingPrice());
+            invoiceItemData.setQuantity(orderItemPojo.getQuantity());
+            ProductPojo productPojo = productApi.getById(orderItemPojo.getProductId());
+            invoiceItemData.setProductName(productPojo.getName() + "-" + productPojo.getBarcode());
+
+            invoiceItemDataList.add(invoiceItemData);
+            total += subTotal;
+        }
+
+        InvoiceData invoiceData = new InvoiceData();
+        invoiceData.setTotal(total);
+        invoiceData.setInvoiceItems(invoiceItemDataList);
+        invoiceData.setOrderId(orderId);
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy - HH:mm:ss z");
+        invoiceData.setOrderDateTime(orderPojo.getDateTime().format(formatter));
+        invoiceData.setInvoiceDateTime(ZonedDateTime.now().format(formatter));
+
+        return invoiceClient.generateInvoice(invoiceData);
+    }
+}
